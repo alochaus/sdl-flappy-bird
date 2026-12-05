@@ -6,6 +6,7 @@
 #include <stdlib.h>
 
 #include "queue.c"
+#include "pixel_text.c"
 #define TRUE 1
 #define FALSE 0
 
@@ -17,6 +18,15 @@
 #define WAIT_STARTING_POINT 30
 #define PIPE_GAP 100
 #define PIPE_SIZE 5
+
+// Pontuação que zera o jogo. Pode ser trocada na compilação
+// (ex.: -D WIN_SCORE=5) para testar a tela de vitória rapidamente.
+#ifndef WIN_SCORE
+#define WIN_SCORE 1000
+#endif
+#define VICTORY_INPUT_DELAY 1500   // ms ignorando cliques após vencer (o jogador está clicando rápido)
+#define CREDITS_INPUT_DELAY 400    // ms ignorando cliques ao abrir os créditos
+#define CREDITS_SCROLL_SPEED 70    // pixels por segundo
 
 #define BIRD_WIDTH 17
 #define BIRD_HEIGHT 12
@@ -31,7 +41,7 @@
 #define SKY_COLOR "138792"
 
 
-typedef enum {MENU_INICIAL, CAINDO, BATENDO_ASAS, FIM_DE_JOGO} Estado; 
+typedef enum {MENU_INICIAL, CAINDO, BATENDO_ASAS, FIM_DE_JOGO, VITORIA, CREDITOS} Estado; 
 
 SDL_Renderer *create_renderer(SDL_Window *win);
 SDL_Texture *load_texture(char *image_path, SDL_Renderer *ren);
@@ -56,6 +66,10 @@ void menu_inicial(Estado* estado, SDL_Event* event);
 void caindo(Estado* estado, SDL_Event* event);
 void batendo_asas(Estado* estado, SDL_Event* event);
 void fim_de_jogo(Estado* estado, SDL_Event* event);
+void vitoria(Estado* estado, SDL_Event* event);
+void creditos(Estado* estado, SDL_Event* event);
+void draw_victory(SDL_Renderer *ren, SDL_Texture *sprites);
+void draw_credits(SDL_Renderer *ren);
 
 #ifdef SDL_POINTINRECT_NOT_IMPLEMENTED
 //https://github.com/libsdl-org/SDL/blob/98986f39e97727a80f733f7809ceb80a13697269/include/SDL_rect.h
@@ -92,6 +106,8 @@ SDL_Window *win;
 SDL_Renderer *ren;
 SDL_Texture *sprites;
 LinkedList* pipes;
+Uint32 victory_start = 0;
+Uint32 credits_start = 0;
 
 
 // Máquina de Estados
@@ -105,6 +121,8 @@ void input_handler(Estado* estado, SDL_Event* event) {
         case CAINDO: caindo(estado, event); break;
         case BATENDO_ASAS: batendo_asas(estado, event); break;
         case FIM_DE_JOGO: fim_de_jogo(estado, event); break;
+        case VITORIA: vitoria(estado, event); break;
+        case CREDITOS: creditos(estado, event); break;
     }
 }
 
@@ -176,6 +194,21 @@ void fim_de_jogo(Estado* estado, SDL_Event* event) {
             reset_game(pipes, &bird_rect, &bird_hit_the_wall, &score, &gravity, &critical_point_y, &top_pipe, &bottom_pipe, &top_pipe_2, &bottom_pipe_2);
             *estado = CAINDO;
         }
+    }
+}
+
+void vitoria(Estado* estado, SDL_Event* event) {
+    // IGNORA CLIQUES LOGO APÓS A VITÓRIA: O JOGADOR ESTÁ CLICANDO RÁPIDO
+    // PARA BATER AS ASAS E PULARIA ESTA TELA SEM QUERER.
+    if(event->type == SDL_MOUSEBUTTONUP && SDL_GetTicks() - victory_start >= VICTORY_INPUT_DELAY) {
+        *estado = CREDITOS;
+        credits_start = SDL_GetTicks();
+    }
+}
+
+void creditos(Estado* estado, SDL_Event* event) {
+    if(event->type == SDL_MOUSEBUTTONUP && SDL_GetTicks() - credits_start >= CREDITS_INPUT_DELAY) {
+        *estado = MENU_INICIAL;
     }
 }
 
@@ -548,7 +581,19 @@ int draw_game(SDL_Renderer *ren, SDL_Texture *sprites, LinkedList *pipes, int *c
 
     update_score(score, pipes, bird_rect);
 
+    // CHEGOU NA PONTUAÇÃO MÁXIMA: TRANSICIONA PARA O ESTADO "VITORIA".
+    // A tela de vitória já é desenhada aqui para não piscar um frame
+    // (o placar só tem 3 dígitos e não mostraria o 1000 direito).
+    if (*score >= WIN_SCORE)
+    {
+        *current_state = VITORIA;
+        victory_start = SDL_GetTicks();
+        draw_victory(ren, sprites);
+        return 0;
+    }
+
     draw_score(ren, sprites, score, FALSE);
+    return 0;
 }
 
 int draw_menu(SDL_Renderer *ren, SDL_Texture *sprites, LinkedList *pipes, int *critical_point_y, SDL_Rect *bird_frame, SDL_Rect *bird_rect, int *score, int *bird_hit_the_wall, Estado *current_state, SDL_Rect *play_button_rect, SDL_Rect *logo_rect, SDL_Rect* logo_frame, SDL_Rect* play_button_frame)
@@ -663,6 +708,8 @@ void time_related_tasks(Estado* estado, SDL_Event* event) {
             }
 
             break;
+        default:
+            break;
     }
 }
 
@@ -678,5 +725,139 @@ void renderer(Estado* estado, SDL_Event* event) {
         case FIM_DE_JOGO:
             draw_game_over_menu(ren, sprites, pipes, &critical_point_y, &bird_frame, &bird_rect, &score, &bird_hit_the_wall, estado, &menu_rect, &retry_rect, &retry_frame, &menu_frame, &game_over_rect, &game_over_frame);
             break;
+        case VITORIA:
+            draw_victory(ren, sprites);
+            break;
+        case CREDITOS:
+            draw_credits(ren);
+            break;
     }
+}
+
+static void draw_star(SDL_Renderer *ren, int cx, int cy, int cell)
+{
+    // Estrela de 4 pontas feita de quadrados: um centro e 4 braços.
+    SDL_SetRenderDrawColor(ren, 0xFF, 0xF4, 0xB0, SDL_ALPHA_OPAQUE);
+    SDL_Rect center = {cx - cell, cy - cell, cell * 2, cell * 2};
+    SDL_Rect up = {cx - cell / 2, cy - cell * 3, cell, cell * 2};
+    SDL_Rect down = {cx - cell / 2, cy + cell, cell, cell * 2};
+    SDL_Rect left = {cx - cell * 3, cy - cell / 2, cell * 2, cell};
+    SDL_Rect right = {cx + cell, cy - cell / 2, cell * 2, cell};
+    SDL_RenderFillRect(ren, &center);
+    SDL_RenderFillRect(ren, &up);
+    SDL_RenderFillRect(ren, &down);
+    SDL_RenderFillRect(ren, &left);
+    SDL_RenderFillRect(ren, &right);
+}
+
+void draw_victory(SDL_Renderer *ren, SDL_Texture *sprites)
+{
+    SDL_Color white = {0xFF, 0xFF, 0xFF, 0xFF};
+    SDL_Color gold = {0xF8, 0xC8, 0x28, 0xFF};
+    Uint32 elapsed = SDL_GetTicks() - victory_start;
+    int cx = WINDOW_WIDTH / 2;
+    char points[32];
+
+    SDL_SetRenderDrawColor(ren, 0x13, 0x87, 0x92, SDL_ALPHA_OPAQUE);
+    SDL_RenderClear(ren);
+
+    draw_city_and_grass(ren, sprites);
+
+    // ESTRELAS PISCANDO (posição fixa, cada uma com a sua fase)
+    static const int stars[8][2] = {{120, 90}, {1160, 80}, {200, 230}, {1080, 240},
+                                    {110, 380}, {1170, 390}, {260, 60}, {1020, 60}};
+    for (int i = 0; i < 8; i++)
+    {
+        int phase = (elapsed / 250 + i) % 4;
+        if (phase != 0)
+            draw_star(ren, stars[i][0], stars[i][1], phase == 2 ? 6 : 4);
+    }
+
+    // MENSAGEM
+    draw_text(ren, "PARABÉNS!", cx, 60, 10, gold, TRUE);
+    draw_text(ren, "VOCÊ ZEROU O JOGO!", cx, 165, 6, white, TRUE);
+
+    // TROFÉU NO MEIO, MEDALHAS NOS LADOS (alinhadas pela base)
+    int trophy_scale = 13, medal_scale = 9;
+    int trophy_w = TROPHY_W * trophy_scale, trophy_h = TROPHY_H * trophy_scale;
+    int medal_w = MEDAL_W * medal_scale, medal_h = MEDAL_H * medal_scale;
+    int trophy_y = 240, base_y = trophy_y + trophy_h;
+
+    draw_pixel_art(ren, TROPHY_ART, TROPHY_W, TROPHY_H, cx - trophy_w / 2, trophy_y, trophy_scale);
+    draw_pixel_art(ren, MEDAL_ART, MEDAL_W, MEDAL_H, cx - trophy_w / 2 - 70 - medal_w, base_y - medal_h, medal_scale);
+    draw_pixel_art(ren, MEDAL_ART, MEDAL_W, MEDAL_H, cx + trophy_w / 2 + 70, base_y - medal_h, medal_scale);
+
+    // PLACAR FINAL
+    snprintf(points, sizeof(points), "%d PONTOS", WIN_SCORE);
+    draw_text(ren, points, cx, 592, 5, gold, TRUE);
+
+    // DICA (só aparece depois que os cliques passam a valer)
+    if (elapsed >= VICTORY_INPUT_DELAY && (elapsed / 500) % 2 == 0)
+        draw_text(ren, "CLIQUE PARA CONTINUAR", cx, 662, 3, white, TRUE);
+}
+
+// Linhas dos créditos. kind: 0 = texto normal (branco), 1 = destaque (dourado).
+// Linha com texto vazio serve de espaçamento.
+typedef struct { const char *text; int scale; int kind; } CreditLine;
+
+static const CreditLine CREDITS[] = {
+    {"FLAPPY BIRD", 9, 1},
+    {"", 3, 0},
+    {"DESENVOLVIDO POR", 4, 1},
+    {"ARTHUR CÂMARA", 6, 0},
+    {"", 3, 0},
+    {"PROFESSOR", 4, 1},
+    {"FRANCISCO SANT'ANNA", 6, 0},
+    {"", 3, 0},
+    {"CURSO", 4, 1},
+    {"PROGRAMAÇÃO ORIENTADA A EVENTOS", 5, 0},
+    {"", 3, 0},
+    {"FEITO COM", 4, 1},
+    {"SDL2 E SDL2_IMAGE", 6, 0},
+    {"", 3, 0},
+    {"JOGO ORIGINAL", 4, 1},
+    {"DONG NGUYEN", 6, 0},
+    {"", 3, 0},
+    {"OBRIGADO POR JOGAR!", 7, 1},
+};
+
+// Altura ocupada por uma linha: 3 (acentos) + 7 (letras) + 1 (respiro), vezes a escala.
+#define CREDIT_LINE_HEIGHT(scale) (11 * (scale))
+
+void draw_credits(SDL_Renderer *ren)
+{
+    SDL_Color white = {0xFF, 0xFF, 0xFF, 0xFF};
+    SDL_Color gold = {0xF8, 0xC8, 0x28, 0xFF};
+    Uint32 elapsed = SDL_GetTicks() - credits_start;
+    int n = sizeof(CREDITS) / sizeof(CREDITS[0]);
+    int cx = WINDOW_WIDTH / 2;
+
+    SDL_SetRenderDrawColor(ren, 0x13, 0x87, 0x92, SDL_ALPHA_OPAQUE);
+    SDL_RenderClear(ren);
+
+    // OS CRÉDITOS SOBEM DE BAIXO PARA CIMA E PARAM COM A ÚLTIMA LINHA NO MEIO DA TELA
+    int height_before_last = 0;
+    for (int i = 0; i < n - 1; i++)
+        height_before_last += CREDIT_LINE_HEIGHT(CREDITS[i].scale);
+    long long max_offset = WINDOW_HEIGHT / 2 + height_before_last + CREDIT_LINE_HEIGHT(CREDITS[n - 1].scale) / 2;
+    long long offset = (long long)elapsed * CREDITS_SCROLL_SPEED / 1000;
+    if (offset > max_offset)
+        offset = max_offset;
+
+    int y = WINDOW_HEIGHT - (int)offset;
+    for (int i = 0; i < n; i++)
+    {
+        int h = CREDIT_LINE_HEIGHT(CREDITS[i].scale);
+        if (y + h > 0 && y < WINDOW_HEIGHT)
+            draw_text(ren, CREDITS[i].text, cx, y + 3 * CREDITS[i].scale, CREDITS[i].scale,
+                      CREDITS[i].kind ? gold : white, TRUE);
+        y += h;
+    }
+
+    // FAIXA ESCURA NO RODAPÉ COM A DICA PARA VOLTAR
+    SDL_SetRenderDrawColor(ren, 0x00, 0x00, 0x00, 150);
+    SDL_Rect footer = {0, WINDOW_HEIGHT - 80, WINDOW_WIDTH, 80};
+    SDL_RenderFillRect(ren, &footer);
+    if (elapsed >= CREDITS_INPUT_DELAY)
+        draw_text(ren, "CLIQUE PARA VOLTAR AO MENU", cx, WINDOW_HEIGHT - 52, 3, white, TRUE);
 }
